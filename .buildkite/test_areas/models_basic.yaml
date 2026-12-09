@@ -381,6 +381,7 @@ steps:
   device: h200_35gb
   source_file_dependencies:
   - vllm/models/qwen4_exp/
+  - vllm/config/vllm.py
   - vllm/config/compilation.py
   - vllm/v1/attention/backends/short_conv_attn.py
   - vllm/model_executor/layers/mamba/checkpoint.py
@@ -391,6 +392,7 @@ steps:
       models/qwen4_exp/test_hc_ops.py
       models/qwen4_exp/test_qsa_prepare.py
       models/qwen4_exp/test_qsa_reference.py
+      models/qwen4_exp/test_config.py::test_replayssm_native_offload_generation
     - pytest -v -s models/qwen4_exp/test_ple.py
   mirror:
     amd:
@@ -476,6 +478,7 @@ steps:
       pytest -v -s
       models/qwen4_exp/test_config.py
       models/qwen4_exp/test_ple.py
+      --deselect=models/qwen4_exp/test_config.py::test_replayssm_native_offload_generation
 
 - label: ":nvidia: (B200) Qwen3.5"
   key: qwen3-5-unit-tests-b200

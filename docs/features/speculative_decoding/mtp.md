@@ -88,8 +88,8 @@ requires the Triton Mamba backend and supports `none` or `align` cache modes;
 it cannot be combined with `--use-replayssm` or stochastic Mamba-cache rounding.
 
 Native KV offload can be enabled with `--kv-offloading-backend native
---kv-offloading-size 30`. ReplaySSM offload requires Model Runner V2, prefix
-caching and `--mamba-cache-mode align`; other KV connectors are rejected.
+--kv-offloading-size 30`. ReplaySSM offload requires prefix caching and
+`--mamba-cache-mode align`; only the built-in `OffloadingConnector` is supported.
 Only materialized block boundaries are offloaded, because private replay-ring
 cursors are not transferred. Routed-expert return uses the upstream auxiliary
 output connector; the MTP drafter does not collect target-model routing rows.

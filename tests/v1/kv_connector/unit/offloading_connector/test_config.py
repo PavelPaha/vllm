@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Tests for translating vLLM cache metadata to native offloading config."""
 
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -10,7 +9,13 @@ import pytest
 import torch
 
 from tests.v1.kv_connector.unit.offloading_connector.utils import MockOffloadingSpec
-from vllm.config import KVTransferConfig, ParallelConfig, VllmConfig
+from vllm.config import (
+    CacheConfig,
+    KVTransferConfig,
+    ParallelConfig,
+    SpeculativeConfig,
+    VllmConfig,
+)
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.config import (
     build_offloading_config,
 )
@@ -54,44 +59,68 @@ def test_replayssm_offload_excludes_unmaterialized_partial_tail(replayssm):
 
 
 @pytest.mark.parametrize(
-    "connector,mode,prefix,mrv2,allowed",
+    "connector,mode,prefix,module_path,allowed",
     [
-        ("OffloadingConnector", "align", True, True, True),
-        ("OffloadingConnector", "align", True, False, False),
-        ("OffloadingConnector", "none", False, True, False),
-        ("SimpleCPUOffloadConnector", "align", True, True, False),
-        ("NixlConnector", "align", True, True, False),
+        ("OffloadingConnector", "align", True, None, True),
+        ("OffloadingConnector", "align", False, None, False),
+        ("OffloadingConnector", "none", True, None, False),
+        ("SimpleCPUOffloadConnector", "align", True, None, False),
+        ("NixlConnector", "align", True, None, False),
+        (
+            "OffloadingConnector",
+            "align",
+            True,
+            "vllm.distributed.kv_transfer.kv_connector.v1.offloading_connector",
+            False,
+        ),
     ],
 )
 def test_replayssm_only_allows_canonical_native_offload(
-    connector, mode, prefix, mrv2, allowed
+    connector, mode, prefix, module_path, allowed
 ):
     """Do not widen support to connectors which can transfer live replay state."""
-    from vllm.config.mamba import MambaBackendEnum
-
-    config = SimpleNamespace(
-        model_config=None,
-        use_v2_model_runner=mrv2,
-        cache_config=SimpleNamespace(
+    config_kwargs = dict(
+        cache_config=CacheConfig(
             use_replayssm_spec=True,
-            use_replayssm=False,
             mamba_cache_mode=mode,
             enable_prefix_caching=prefix,
             replayssm_buffer_len=32,
         ),
-        speculative_config=SimpleNamespace(),
-        num_speculative_tokens=2,
-        mamba_config=SimpleNamespace(
-            backend=MambaBackendEnum.TRITON,
-            enable_stochastic_rounding=False,
+        speculative_config=SpeculativeConfig(method="ngram", num_speculative_tokens=3),
+        kv_transfer_config=KVTransferConfig(
+            kv_connector=connector,
+            kv_role="kv_both",
+            kv_connector_module_path=module_path,
         ),
-        kv_transfer_config=KVTransferConfig(kv_connector=connector, kv_role="kv_both"),
     )
     if allowed:
-        assert VllmConfig.validate_mamba_cached_spec_kernel(config) is config
+        config = VllmConfig(**config_kwargs)
+        assert config.kv_transfer_config is not None
+        assert config.kv_transfer_config.kv_connector == "OffloadingConnector"
     else:
-        with pytest.raises(ValueError):
-            VllmConfig.validate_mamba_cached_spec_kernel(config)
+        with pytest.raises(ValueError, match="only supports the native"):
+            VllmConfig(**config_kwargs)
+
+
+def test_replayssm_native_offload_from_cache_config():
+    """The public offload flags must work with a real VllmConfig."""
+    config = VllmConfig(
+        cache_config=CacheConfig(
+            use_replayssm_spec=True,
+            replayssm_buffer_len=32,
+            mamba_cache_mode="align",
+            enable_prefix_caching=True,
+            kv_offloading_backend="native",
+            kv_offloading_size=30,
+        ),
+        speculative_config=SpeculativeConfig(method="ngram", num_speculative_tokens=3),
+    )
+    assert config.kv_transfer_config is not None
+    assert config.kv_transfer_config.kv_connector == "OffloadingConnector"
+    assert config.kv_transfer_config.kv_role == "kv_both"
+    assert config.kv_transfer_config.kv_connector_extra_config == {
+        "cpu_bytes_to_use": 30 * (1 << 30)
+    }
 
 
 def _make_vllm_config(

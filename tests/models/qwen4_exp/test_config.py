@@ -9,6 +9,7 @@ import pytest
 import torch
 from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
 
+from vllm import SamplingParams, TokensPrompt
 from vllm.config import CacheConfig, ParallelConfig
 from vllm.config.speculative import SpeculativeConfig
 from vllm.model_executor.layers.quantization.compressed_tensors.utils import (
@@ -58,6 +59,51 @@ def _text_config(**kwargs) -> Qwen4ExpTextConfig:
     return Qwen4ExpTextConfig(**values)
 
 
+def test_replayssm_native_offload_generation(tmp_path, vllm_runner):
+    """Validate startup and decode with a small local model and dummy weights."""
+    text_config = _text_config(
+        hidden_size=128,
+        intermediate_size=256,
+        head_dim=64,
+        linear_key_head_dim=128,
+        linear_value_head_dim=128,
+        output_gate_type="silu",
+        ple_layer_ids=[],
+    )
+    hf = Qwen4ExpConfig(text_config=text_config.to_dict())
+    hf.architectures = ["Qwen4ExpForConditionalGeneration"]
+    hf.save_pretrained(tmp_path)
+    with vllm_runner(
+        str(tmp_path),
+        load_format="dummy",
+        skip_tokenizer_init=True,
+        language_model_only=True,
+        max_model_len=256,
+        max_num_seqs=1,
+        max_num_batched_tokens=256,
+        gpu_memory_utilization=0.1,
+        enforce_eager=True,
+        moe_backend="triton",
+        additional_config={"gdn_prefill_backend": "triton"},
+        mamba_backend="triton",
+        mamba_cache_mode="align",
+        enable_prefix_caching=True,
+        enable_chunked_prefill=True,
+        use_replayssm_spec=True,
+        replayssm_buffer_len=32,
+        kv_offloading_backend="native",
+        kv_offloading_size=1,
+        speculative_config={"method": "ngram", "num_speculative_tokens": 3},
+    ) as model:
+        output = model.llm.generate(
+            TokensPrompt(prompt_token_ids=[10, 11, 12]),
+            SamplingParams(temperature=0, max_tokens=4, ignore_eos=True),
+            use_tqdm=False,
+        )[0]
+        assert output.finished
+        assert len(output.outputs[0].token_ids) == 4
+
+
 @pytest.mark.parametrize("backend", ["amd", "nvidia"])
 def test_mtp_draft_keeps_routed_expert_collection_on_target_only(tmp_path, backend):
     from vllm.engine.arg_utils import EngineArgs
@@ -80,6 +126,7 @@ def test_mtp_draft_keeps_routed_expert_collection_on_target_only(tmp_path, backe
         speculative_config={"method": "mtp", "num_speculative_tokens": 3},
     ).create_engine_config()
     draft = make_draft_config(config, hf.text_config.num_hidden_layers)
+    assert config.speculative_config is not None
     assert draft.model_config is config.speculative_config.draft_model_config
     assert not draft.aux_output_config.enabled
     assert config.aux_output_config.enable_return_routed_experts
